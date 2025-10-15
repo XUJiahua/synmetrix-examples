@@ -48,7 +48,7 @@ class SynmetrixSemanticLoader(BaseLoader):
 
         These values can be used to achieve a more accurate filtering.
         """
-        logger.info("Loading dimension values for: {dimension_name}...")
+        logger.info(f"Loading dimension values for: {dimension_name}...")
 
         headers = {
             "Content-Type": "application/json",
@@ -64,34 +64,47 @@ class SynmetrixSemanticLoader(BaseLoader):
 
         retries = 0
         while retries < self.dimension_values_max_retries:
-            response = requests.request(
-                "POST",
-                f"{self.synmetrix_load_api_url}/load",
-                headers=headers,
-                data=json.dumps(query),
-            )
+            try:
+                response = requests.request(
+                    "POST",
+                    f"{self.synmetrix_load_api_url}/load",
+                    headers=headers,
+                    data=json.dumps(query),
+                )
 
-            if response.status_code == 200:
-                response_data = response.json()
-                if (
-                    "error" in response_data
-                    and response_data["error"] == "Continue wait"
-                ):
-                    logger.info("Retrying...")
-                    retries += 1
-                    time.sleep(self.dimension_values_retry_delay)
-                    continue
+                if response.status_code == 200:
+                    response_data = response.json()
+                    if (
+                        "error" in response_data
+                        and response_data["error"] == "Continue wait"
+                    ):
+                        logger.info(f"Retrying dimension values for {dimension_name}...")
+                        retries += 1
+                        time.sleep(self.dimension_values_retry_delay)
+                        continue
+                    else:
+                        dimension_values = [
+                            item[dimension_name] for item in response_data["data"]
+                        ]
+                        logger.info(f"Successfully loaded {len(dimension_values)} values for {dimension_name}")
+                        return dimension_values
                 else:
-                    dimension_values = [
-                        item[dimension_name] for item in response_data["data"]
-                    ]
-                    return dimension_values
-            else:
-                logger.error("Request failed with status code:", response.status_code)
+                    logger.error(
+                        f"Request failed for dimension '{dimension_name}' with status code: {response.status_code}\n"
+                        f"URL: {self.synmetrix_load_api_url}/load\n"
+                        f"Query: {json.dumps(query, indent=2)}\n"
+                        f"Response: {response.text}"
+                    )
+                    break
+            except Exception as e:
+                logger.error(
+                    f"Exception while loading dimension values for '{dimension_name}': {str(e)}\n"
+                    f"Query: {json.dumps(query, indent=2)}"
+                )
                 break
 
         if retries == self.dimension_values_max_retries:
-            logger.info("Maximum retries reached.")
+            logger.warning(f"Maximum retries reached for dimension: {dimension_name}")
         return []
 
     def load(self) -> List[Document]:
@@ -116,9 +129,24 @@ class SynmetrixSemanticLoader(BaseLoader):
         }
 
         logger.info(f"Loading metadata from {self.synmetrix_load_api_url}...")
-        response = requests.get(f"{self.synmetrix_load_api_url}/meta", headers=headers)
-        response.raise_for_status()
-        raw_meta_json = response.json()
+        try:
+            response = requests.get(f"{self.synmetrix_load_api_url}/meta", headers=headers)
+            response.raise_for_status()
+            raw_meta_json = response.json()
+        except requests.exceptions.RequestException as e:
+            logger.error(
+                f"Failed to load metadata from {self.synmetrix_load_api_url}/meta\n"
+                f"Error: {str(e)}"
+            )
+            raise
+        except json.JSONDecodeError as e:
+            logger.error(
+                f"Failed to parse JSON response from {self.synmetrix_load_api_url}/meta\n"
+                f"Error: {str(e)}\n"
+                f"Response text: {response.text}"
+            )
+            raise
+
         cube_data_objects = raw_meta_json.get("cubes", [])
 
         logger.info(f"Found {len(cube_data_objects)} cube data objects in metadata.")
